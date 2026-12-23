@@ -103,7 +103,7 @@ button.sel{border-color:var(--acc);color:var(--acc)}
 #start h1 span{color:var(--acc)}
 #start p{color:#c3cce0;margin:0 0 14px;font-size:17px}
 #start ul{margin:0 0 22px;padding-left:20px;color:#c3cce0}
-#go{width:100%;min-height:58px;font-size:19px;background:var(--acc);color:#001018;border:0}
+#goVR{width:100%;min-height:58px;font-size:19px;background:var(--acc);color:#001018;border:0}
 /* VR Box: one picture per eye */
 #eyeR,#eyeR *{pointer-events:none!important}
 .vr #cam,.vr .ly{object-fit:contain}
@@ -119,7 +119,7 @@ button.sel{border-color:var(--acc);color:var(--acc)}
 #turn{position:fixed;inset:0;z-index:8;display:none;place-content:center;text-align:center;background:#05070c;padding:30px;font-size:20px}
 #turn b{display:block;font-size:64px;line-height:1.2}
 @media (orientation:portrait){.vr #turn{display:grid}}
-#goVR{width:100%;min-height:58px;font-size:19px;margin-top:10px}
+#go{width:100%;min-height:54px;margin-top:10px}
 #st{margin-top:14px;font-size:15px;color:#9fe9ff;min-height:22px}
 </style>
 <script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
@@ -183,11 +183,12 @@ button.sel{border-color:var(--acc);color:var(--acc)}
     <p>Your iPhone as a mini mixed-reality headset. Camera passthrough, hand tracking, floating screens, 3D objects and games, all in the browser.</p>
     <ul>
       <li>Open this in Safari and allow camera, motion and location (for weather)</li>
-      <li>Hold the phone in one hand, keep your other hand in front of the back camera</li>
+      <li>VR Box: put the phone in sideways, with the back camera uncovered</li>
+      <li>Keep your hand 30 to 50 cm in front of the back camera</li>
       <li>Good light makes hand tracking much better</li>
     </ul>
-    <button id="go">Start</button>
     <button id="goVR">🥽 Start in VR Box</button>
+    <button id="go">Start without a headset</button>
     <button id="noCam" hidden style="width:100%;margin-top:10px">Continue without camera</button>
     <div id="st"></div>
   </div>
@@ -996,9 +997,11 @@ async function gpuWorker(wait){ store(ETRY, '1'); try { return await makeWorker(
 async function race(){
   if (eng.mode !== 'auto' || eng.pick || trial || !worker || engine !== 'CPU' || document.hidden) return;
   const id = trial = ++trialN, cpu = worker, dead = () => id !== trial || !handsOn || worker !== cpu;
-  let gpu = null, pick = 'CPU';
+  let gpu = null, pick = 'CPU'; toast('Tuning hand tracking once, a second please…');     // loading the GPU engine can freeze the picture briefly
   try {
     gpu = trialW = await gpuWorker(40000);
+    if (dead()) return gpu.terminate();
+    for (const t = performance.now(); (pinching || dwellT > 0) && performance.now() - t < 8000;) await new Promise(ok => setTimeout(ok, 50));   // not in the middle of a drag
     if (dead()) return gpu.terminate();
     benchOn = true;                                          // tracking waits about a second
     while (busy && performance.now() - busyT < 3000) await new Promise(ok => setTimeout(ok, 20));
@@ -1060,7 +1063,7 @@ function gotHands(r, t){
   const hd = r.handednesses || r.handedness || [], ok = r.landmarks.map((lm, i) => span(lm) > .08 && (!hd[i] || !hd[i][0] || hd[i][0].score > .55));
   r = {landmarks: r.landmarks.filter((_, i) => ok[i]), handednesses: hd.filter((_, i) => ok[i])};      // far away or doubtful: not your hand
   if (!r.landmarks.length && res && res.landmarks.length && performance.now() - seenT < 260){ frames++; vel = {}; return; }   // lost for a blink: keep it, so a drag does not drop
-  if (r.landmarks.length && ++handHits >= 10 && !trial && !eng.pick && eng.mode === 'auto' && worker){
+  if (r.landmarks.length && ++handHits >= 10 && !pinching && !hoverEl && !trial && !eng.pick && eng.mode === 'auto' && worker){
     handHits = 0; shot = smallX.getImageData(0, 0, small.width, small.height); race();
   }
   frames++; if (r.landmarks.length) seenT = performance.now();
@@ -1618,7 +1621,7 @@ document.addEventListener('visibilitychange', () => { settle = 3; hotS = 0; });
 applyPerf();
 
 /* ---------- main loop ---------- */
-const VER = 'v9';                                        // shown in the status chip; raise it with every release
+const VER = 'v10';                                        // shown in the status chip; raise it with every release
 let prev = performance.now(), draws = 0;
 function loop(now){
   draws++;
