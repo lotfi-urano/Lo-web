@@ -165,6 +165,7 @@ button.sel{border-color:var(--acc);color:var(--acc)}
       <li>Good light makes hand tracking much better</li>
     </ul>
     <button id="go">Start</button>
+    <button id="noCam" hidden style="width:100%;margin-top:10px">Continue without camera</button>
     <div id="st"></div>
   </div>
 </div>
@@ -706,7 +707,10 @@ const acts = {
   ytClose: () => { shut(vid); vid.element.hidden = true; toast('YouTube is off. Open it again from the app ring'); },
   mute: () => { if (!ytOn) return loadYT(ytId); ytCmd(muted ? 'unMute' : 'mute'); muted = !muted; syncBtns(); if (!muted) toast('Silent? Tap the Unmute button on the video itself once with your finger'); },
   closer: () => resizeP(vid, 0.82), farther: () => resizeP(vid, 1.22),
-  room: () => setWorld('room'), space: () => setWorld('space'),
+  room: async () => {
+    if (!camOn){ try { await openCam(); startHands(); } catch { return toast('Camera is blocked. Allow it in the browser settings'); } }
+    setWorld('room');
+  }, space: () => setWorld('space'),
   wGo: e => { openWeb(e.dataset.u); },
   wOpenUrl: () => { const v = $('#wurl').value.trim(); if (!v) return toast('Type a website or a search'); openWeb(v); toggleMenu(false); },
   wBack: () => { if (webHist.length > 1){ webHist.pop(); openWeb(webHist[webHist.length - 1], false); } else toast('Nothing to go back to'); },
@@ -722,7 +726,7 @@ const acts = {
   kb: () => front(kb, -.12), wxHere: () => { front(wx, -.45); freshWeather(); $('#bWx').textContent = 'Hide weather'; },
   clockT: () => { if (clock.element.hidden){ tickClock(); front(clock, .4); } else clock.element.hidden = true; },
   infoT: () => { if (info.element.hidden) front(info); else info.element.hidden = true; },
-  worldT: () => setWorld(world === 'room' ? 'space' : 'room'),
+  worldT: () => world === 'room' ? setWorld('space') : acts.room(),
   ext: e => { const w = window.open(e.dataset.u, '_blank'); if (!w) toast('Tap that icon with your finger to open it (it leaves SK Vision)'); },
   key: e => { kText += e.dataset.k; kShow(); }, bksp: () => { kText = kText.slice(0, -1); kShow(); },
   kClear: () => { kText = ''; kShow(); }, kClose: () => { kb.element.hidden = true; },
@@ -963,7 +967,7 @@ async function loadHands(){
 let handsOn = true, handsLoading = false; try { handsOn = localStorage.getItem('skv-hands') !== '0'; } catch {}
 const syncHands = () => { $('#bHands').textContent = 'Hand tracking: ' + (handsOn ? 'On' : 'Off'); q(ps, '.gmB').textContent = handsOn ? '⚡ Game mode' : '⚡ Game mode: ON'; }; syncHands();
 async function startHands(){
-  if (hl || handsLoading || !handsOn) return;
+  if (hl || handsLoading || !handsOn || !camOn) return;
   handsLoading = true; const mode = eng.mode;
   try { await loadHands(); } catch (e) { console.warn('Hands failed:', e); handsOn = false; syncHands(); toast('Hand tracking failed to load. Finger taps still work'); }
   handsLoading = false;
@@ -984,7 +988,11 @@ const small = document.createElement('canvas'), smallX = small.getContext('2d', 
 /* whole-hand speed, used to guess where the hand is now instead of where it was when the photo was taken */
 let vel = {}, resT = 0, handHits = 0;
 const sideOf = (r, i) => { const h = (r.handednesses || r.handedness || [])[i]; return h && h[0] ? h[0].categoryName : '?'; };
+const span = lm => { let a = 1, b = 1, c = 0, d = 0; for (const p of lm){ a = Math.min(a, p.x); c = Math.max(c, p.x); b = Math.min(b, p.y); d = Math.max(d, p.y); } return Math.max(c - a, d - b); };
 function gotHands(r, t){
+  const hd = r.handednesses || r.handedness || [], ok = r.landmarks.map((lm, i) => span(lm) > .08 && (!hd[i] || !hd[i][0] || hd[i][0].score > .55));
+  r = {landmarks: r.landmarks.filter((_, i) => ok[i]), handednesses: hd.filter((_, i) => ok[i])};      // far away or doubtful: not your hand
+  if (!r.landmarks.length && res && res.landmarks.length && performance.now() - seenT < 260){ frames++; vel = {}; return; }   // lost for a blink: keep it, so a drag does not drop
   if (r.landmarks.length && ++handHits >= 10 && !trial && !eng.pick && eng.mode === 'auto' && worker){
     handHits = 0; shot = smallX.getImageData(0, 0, small.width, small.height); race();
   }
@@ -1049,6 +1057,13 @@ function glideHands(hands, dt){
   return glide.slice();
 }
 
+/* One Euro filter: calm when the hand is still, quick when it moves fast */
+function oneEuro(minCut, beta){
+  let v = 0, dv = 0;
+  const k = (cut, dt) => { const w = 2 * Math.PI * cut * dt; return w / (w + 1); };
+  return {set(x){ v = x; dv = 0; return x; }, step(x, dt){ dt = Math.max(dt, .001); dv += ((x - v) / dt - dv) * k(1, dt); return v += (x - v) * k(minCut + beta * Math.abs(dv), dt); }};
+}
+const curFx = oneEuro(2, .03), curFy = oneEuro(2, .03);
 const cur = {x: 0, y: 0, on: false};
 let pinching = false, hoverEl = null, pend = null;
 let palmT = 0, palmPos = null, palmLock = false, fistT = 0;
@@ -1133,8 +1148,8 @@ function handle(dt){
 
   // cursor: fingertip when pointing, between thumb and index otherwise
   const tx = pointing ? P[8][0] : (P[4][0] + P[8][0]) / 2, ty = pointing ? P[8][1] : (P[4][1] + P[8][1]) / 2;
-  if (!cur.on){ cur.x = tx; cur.y = ty; cur.on = true; }
-  const k = 1 - Math.pow(pinching ? .6 : .45, dt * 60); cur.x += (tx - cur.x) * k; cur.y += (ty - cur.y) * k;
+  if (!cur.on){ cur.x = curFx.set(tx); cur.y = curFy.set(ty); cur.on = true; }
+  cur.x = curFx.step(tx, dt); cur.y = curFy.step(ty, dt);
 
   // pinch (looser than v1 so it catches easier)
   if (!pinching && pd < .33) pinchStart(size);
@@ -1352,7 +1367,7 @@ function loop(now){
     fps = Math.round(frames / sec); frames = 0; fpsT = now;
     adaptQuality(dfps);
     $('#dot').classList.toggle('ok', tips.length > 0);
-    $('#chipT').textContent = (!handsOn ? 'Touch mode' : !hl ? 'Loading hands…' : (sides ? 'Hands: ' + sides : 'Show your hand') + ` · ${engine} ${fps}`) + ` · screen ${dfps} · Q${ql + 1}` + (motionOK && ori ? ' · Motion on' : ' · Motion off');
+    $('#chipT').textContent = (!camOn ? 'No camera' : !handsOn ? 'Touch mode' : !hl ? 'Loading hands…' : (sides ? 'Hands: ' + sides : 'Show your hand') + ` · ${engine} ${fps}`) + ` · screen ${dfps} · Q${ql + 1}` + (motionOK && ori ? ' · Motion on' : ' · Motion off');
   }
   requestAnimationFrame(loop);
 }
@@ -1363,30 +1378,39 @@ addEventListener('pointermove', e => { if (touchTip) touchTip = [e.clientX, e.cl
 addEventListener('pointerup', () => { touchTip = null; });
 
 /* ---------- start ---------- */
-$('#go').addEventListener('click', async () => {
-  const stEl = $('#st'), st = t => stEl.textContent = t;
-  $('#go').disabled = true;
+let camOn = false;
+async function openCam(){
+  const v = await navigator.mediaDevices.getUserMedia({audio: false, video: {facingMode: {ideal: 'environment'}, width: {ideal: 640}, height: {ideal: 480}, frameRate: {ideal: 30, max: 30}}});
+  cam.srcObject = v; await cam.play(); camOn = true;
+}
+async function askMotion(){
   try {
     if (window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission === 'function')
       motionOK = (await DeviceOrientationEvent.requestPermission()) === 'granted';
     else motionOK = 'DeviceOrientationEvent' in window;
   } catch { motionOK = false; }
-  try {
-    st('Opening camera…');
-    const s = await navigator.mediaDevices.getUserMedia({audio: false, video: {facingMode: {ideal: 'environment'}, width: {ideal: 640}, height: {ideal: 480}, frameRate: {ideal: 30, max: 30}}});
-    cam.srcObject = s; await cam.play();
-  } catch {
-    st('Camera blocked. Open this link in Safari and allow camera access.'); $('#go').disabled = false; return;
+}
+$('#go').addEventListener('click', async () => {
+  const stEl = $('#st'), st = t => stEl.textContent = t;
+  $('#go').disabled = true;
+  await askMotion();
+  try { st('Opening camera…'); await openCam(); }
+  catch {
+    st('Camera blocked. Open this link in Safari or Chrome and allow the camera, or continue without it (touch only).'); $('#go').disabled = false; $('#noCam').hidden = false; return;
   }
+  enter();
+});
+$('#noCam').addEventListener('click', async () => { await askMotion(); enter(); });
+function enter(){
   $('#start').remove();
   posterYT('aqz-KE-bpKQ'); setInterval(freshWeather, 60 * 1000);
   $('#bSkel').textContent = showSkel ? 'Hide hands' : 'Show hands';
-  setTimeout(startHands, 300);                         // screen first, hands join a moment later
+  if (camOn) setTimeout(startHands, 300);                         // screen first, hands join a moment later
   layout(); requestAnimationFrame(loop);
   addEventListener('pagehide', saveLayout); document.addEventListener('visibilitychange', () => { if (document.hidden) saveLayout(); });
-  setTimeout(() => { restoreLayout(); setInterval(saveLayout, 15000); }, 450);
+  setTimeout(() => { restoreLayout(); if (!camOn) setWorld('space'); setInterval(saveLayout, 15000); }, 450);
   if (!motionOK) toast('Motion is off, so things will not stay put');
-});
+}
 }
 </script>
 </body>
