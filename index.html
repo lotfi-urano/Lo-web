@@ -131,7 +131,7 @@ button.sel{border-color:var(--acc);color:var(--acc)}
   <div id="toast"></div>
   <div id="ring" hidden></div>
   <div id="menu" hidden>
-    <div class="row"><button data-act="handsT" id="bHands">Hand tracking: On</button></div>
+    <div class="row"><button data-act="handsT" id="bHands">Hand tracking: On</button><button data-act="engineT" id="bEng">Engine: Auto</button></div>
     <h3>Play</h3>
     <div class="row"><button data-act="draw">Air draw</button><button data-act="game">Pop game</button><button data-act="obj">Add 3D object</button><button data-act="stHere">Stocks</button></div>
     <h3>World</h3>
@@ -180,7 +180,7 @@ let W = innerWidth, H = innerHeight, envDirty = true;
 const DPR = Math.min(devicePixelRatio || 1, 2);          // snapshots
 /* live layers: fewer pixels = smoother. adaptQuality() moves between these by itself */
 const QUALITY = [{dpr: .75, gap: 60}, {dpr: 1, gap: 40}, {dpr: 1.25, gap: 28}];
-let ql = 2, LDPR = Math.min(DPR, QUALITY[ql].dpr);
+let ql = matchMedia('(pointer: coarse)').matches ? 1 : 2, LDPR = Math.min(DPR, QUALITY[ql].dpr);
 const UP = new THREE.Vector3(0, 1, 0);
 
 /* ---------- renderers: CSS3D for screens, WebGL for 3D objects ---------- */
@@ -202,7 +202,7 @@ function resize(){
   for (const x of [hx, ex, fx]) x.setTransform(LDPR, 0, 0, LDPR, 0, 0);
   envDirty = true;
 }
-addEventListener('resize', resize); resize();
+addEventListener('resize', resize); resize(); document.body.classList.toggle('lite', ql < 2);
 const focal = () => (H / 2) / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
 
 /* ---------- phone motion -> camera direction ---------- */
@@ -747,6 +747,11 @@ const acts = {
   stHere: () => { if (!running(stocks)) stSrc ? setStock(stSrc) : stockOverview(); front(stocks); },
   stSym: e => stockChart(e.dataset.s, e.dataset.n), stOverview: () => stockOverview(), stClose: () => shut(stocks),
   kStock: () => { let t = kText.trim().toUpperCase().replace(/\s+/g, ''); if (!t) return toast('Type a stock symbol, like AAPL or BTCUSD'); stockChart(t, t); front(stocks); },
+  engineT: () => {
+    const next = {auto: 'CPU', CPU: 'GPU', GPU: 'auto'}[eng.mode]; eng = {mode: next, pick: ''}; saveEng(); syncEngine();
+    if (handsOn){ stopHands(); startHands(); }
+    toast(next === 'auto' ? 'Auto: show your hand and the faster engine is chosen' : 'Hand tracking on the ' + next);
+  },
   twoH: () => {
     twoHands = !twoHands; try { localStorage.setItem('skv-two', twoHands ? '1' : ''); } catch {}
     syncTwo(); const n = twoHands ? 2 : 1;
@@ -852,66 +857,123 @@ async function getModel(){
   model = new Uint8Array(await hit.arrayBuffer());
 }
 const handOpts = d => ({baseOptions: {modelAssetBuffer: model, delegate: d}, runningMode: 'VIDEO', numHands: twoHands ? 2 : 1, minHandDetectionConfidence: .5, minTrackingConfidence: .5});
-let worker = null, busy = false, engine = '';
+let worker = null, busy = false, busyT = 0, engine = '';
 /* runs inside the worker, so tracking never blocks drawing */
 function workerMain(){
-  let hl = null;
+  let hl = null, last = 0;
+  const step = t => last = Math.max(last + 1, t);          // MediaPipe wants time to always move forward
   onmessage = async ({data: m}) => {
     try {
       if (m.init){
         const {FilesetResolver, HandLandmarker} = exports, files = await FilesetResolver.forVisionTasks(m.base + '/wasm');
-        const make = async d => {
-          const o = m.opts; o.baseOptions.delegate = d;
-          const h = await HandLandmarker.createFromOptions(files, o);
-          h.detectForVideo(new ImageData(64, 64), 1);   // warm up, and prove this mode really works
-          return h;
-        };
-        let d = 'GPU'; try { hl = await make(d); } catch { d = 'CPU'; hl = await make(d); }
-        postMessage({ready: d});
+        hl = await HandLandmarker.createFromOptions(files, m.opts);
+        hl.detectForVideo(new ImageData(64, 64), step(1));  // warm up: the first run compiles everything
+        postMessage({ready: 1});
       } else if (m.num) await hl.setOptions({numHands: m.num});
-      else {
-        let r = null; try { r = hl.detectForVideo(m.bmp, m.t); } finally { m.bmp.close(); }
+      else if (m.bench){                                    // time it on a real picture of the user's hand
+        const ms = []; let found = 0;
+        for (let i = 0; i < 9; i++){
+          const t = performance.now(), n = hl.detectForVideo(m.bench, step(last + 33)).landmarks.length;
+          if (i > 1){ ms.push(performance.now() - t); found += n; }
+          await new Promise(ok => setTimeout(ok, 16));      // small pauses, like real use
+        }
+        ms.sort((a, b) => a - b); postMessage({bench: ms[3], found});
+      } else {
+        let r = null; try { r = hl.detectForVideo(m.bmp, step(m.t)); } finally { m.bmp.close(); }
         postMessage({t: m.t, res: {landmarks: r.landmarks, handednesses: r.handednesses || r.handedness}});
       }
     } catch (e) { postMessage({err: String(e)}); }
   };
 }
-async function startWorker(){
-  const res0 = await fetch(MP + '/vision_bundle.cjs'); if (!res0.ok) throw new Error('bundle ' + res0.status);
-  const url = URL.createObjectURL(new Blob(['var exports = {}, module = {exports};\n', await res0.text(), '\n;exports = module.exports;(' + workerMain + ')();'], {type: 'text/javascript'}));
-  const w = new Worker(url);
-  try {
-    const d = await new Promise((ok, no) => {
-      const t = setTimeout(() => no(new Error('timeout')), 25000);
-      w.onmessage = ({data}) => { clearTimeout(t); data.ready ? ok(data.ready) : no(new Error(data.err)); };
-      w.onerror = e => { clearTimeout(t); no(new Error(e.message)); };
-      w.postMessage({init: 1, base: MP, opts: handOpts('GPU')});
-    });
-    w.onmessage = ({data}) => { busy = false; if (data.res && handsOn) gotHands(data.res, data.t); };
-    w.onerror = () => { busy = false; };
-    worker = w; hl = w; engine = d;
-  } catch (e) { w.terminate(); throw e; } finally { URL.revokeObjectURL(url); }
+let workerCode = null;
+/* one question, one answer (used for start-up and for timing) */
+function ask(w, msg, ms){
+  return new Promise((ok, no) => {
+    const t = setTimeout(() => no(new Error('timeout')), ms);
+    w.onmessage = ({data}) => { clearTimeout(t); data.err ? no(new Error(data.err)) : ok(data); };
+    w.onerror = e => { clearTimeout(t); no(new Error(e.message)); };
+    w.postMessage(msg);
+  });
 }
+async function makeWorker(d, wait){
+  if (!workerCode){
+    const r0 = await fetch(MP + '/vision_bundle.cjs'); if (!r0.ok) throw new Error('bundle ' + r0.status);
+    workerCode = new Blob(['var exports = {}, module = {exports};\n', await r0.text(), '\n;exports = module.exports;(' + workerMain + ')();'], {type: 'text/javascript'});
+  }
+  const url = URL.createObjectURL(workerCode), w = new Worker(url);
+  try { await ask(w, {init: 1, base: MP, opts: handOpts(d)}, wait); return w; }
+  catch (e) { w.terminate(); throw e; } finally { URL.revokeObjectURL(url); }
+}
+function useWorker(w, d){
+  if (worker && worker !== w) worker.terminate();
+  w.onmessage = ({data}) => { busy = false; if (data.res && handsOn) gotHands(data.res, data.t); };
+  w.onerror = () => { busy = false; };
+  worker = hl = w; engine = d; busy = false; syncEngine();
+}
+
+/* ---------- CPU or GPU? ----------
+   Which one is faster differs from phone to phone. Start on the CPU (ready soonest), and once a hand has been
+   seen, time both on a picture of it. The winner is remembered. */
+const EKEY = 'skv-engine-1', ETRY = 'skv-gpu-try';
+const store = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} };
+const load = k => { try { return localStorage.getItem(k); } catch { return null; } };
+let eng = {mode: 'auto', pick: ''}; try { eng = {...eng, ...JSON.parse(load(EKEY) || '{}')}; } catch {}
+const saveEng = () => store(EKEY, JSON.stringify(eng));
+if (load(ETRY)){ eng = {mode: 'auto', pick: 'CPU'}; saveEng(); store(ETRY, null); }   // the page died while trying the GPU: never again
+addEventListener('pagehide', () => store(ETRY, null));                                // leaving normally is not a crash
+const syncEngine = () => { $('#bEng').textContent = 'Engine: ' + (eng.mode === 'auto' ? 'Auto' + (engine ? ' (' + engine[0] + 'PU)' : '') : eng.mode); };
+let trial = 0, trialW = null, benchOn = false, shot = null;
+async function gpuWorker(wait){ store(ETRY, '1'); try { return await makeWorker('GPU', wait); } finally { store(ETRY, null); } }
+async function race(){
+  if (eng.mode !== 'auto' || eng.pick || trial || !worker || engine !== 'CPU' || document.hidden) return;
+  const id = trial = ++trialN, cpu = worker, dead = () => id !== trial || !handsOn || worker !== cpu;
+  let gpu = null, pick = 'CPU';
+  try {
+    gpu = trialW = await gpuWorker(40000);
+    if (dead()) return gpu.terminate();
+    benchOn = true;                                          // tracking waits about a second
+    while (busy && performance.now() - busyT < 3000) await new Promise(ok => setTimeout(ok, 20));
+    if (dead()) return gpu.terminate();
+    const a = await ask(cpu, {bench: shot}, 15000), b = await ask(gpu, {bench: shot}, 15000);
+    if (dead()) return gpu.terminate();
+    if (!a.found && !b.found){ gpu.terminate(); useWorker(cpu, 'CPU'); return; }       // bad picture: try again later
+    if (b.found && (!a.found || b.bench < a.bench * .85)) pick = 'GPU';               // the GPU must also really see the hand
+    console.info(`hand engine: CPU ${a.bench.toFixed(1)} ms (${a.found}), GPU ${b.bench.toFixed(1)} ms (${b.found}) -> ${pick}`);
+  } catch (e) { console.info('hand engine: GPU not usable:', e.message); if (dead()) return; }
+  finally { benchOn = false; if (id === trial){ trial = 0; trialW = null; } }
+  eng.pick = pick; saveEng();
+  if (pick === 'GPU'){ useWorker(gpu, 'GPU'); gpu.postMessage({num: twoHands ? 2 : 1}); }
+  else { if (gpu) gpu.terminate(); useWorker(cpu, 'CPU'); }
+  toast('Hand tracking tuned for this phone: ' + pick);
+}
+let trialN = 0;
 async function loadHands(){
   await getModel();
-  try { return await startWorker(); } catch (e) { console.warn('Hand worker unavailable, using main thread:', e); }
+  const want = eng.mode === 'auto' ? eng.pick || 'CPU' : eng.mode;
+  for (const d of want === 'GPU' ? ['GPU', 'CPU'] : ['CPU']){
+    try { return useWorker(d === 'GPU' ? await gpuWorker(45000) : await makeWorker('CPU', 25000), d); }
+    catch (e) { console.warn('Hand worker (' + d + ') unavailable:', e); }
+  }
   const {FilesetResolver, HandLandmarker} = await import(MP + '/vision_bundle.mjs');
   const files = await FilesetResolver.forVisionTasks(MP + '/wasm');
-  try { hl = await HandLandmarker.createFromOptions(files, handOpts('GPU')); engine = 'GPU*'; }
+  try { hl = await HandLandmarker.createFromOptions(files, handOpts(want)); engine = want + '*'; }
   catch { hl = await HandLandmarker.createFromOptions(files, handOpts('CPU')); engine = 'CPU*'; }
+  syncEngine();
 }
-const syncTwo = () => { $('#bTwo').textContent = 'Two hands: ' + (twoHands ? 'On' : 'Off'); }; syncTwo();
 let handsOn = true, handsLoading = false; try { handsOn = localStorage.getItem('skv-hands') !== '0'; } catch {}
 const syncHands = () => { $('#bHands').textContent = 'Hand tracking: ' + (handsOn ? 'On' : 'Off'); q(ps, '.gmB').textContent = handsOn ? '⚡ Game mode' : '⚡ Game mode: ON'; }; syncHands();
 async function startHands(){
   if (hl || handsLoading || !handsOn) return;
-  handsLoading = true;
+  handsLoading = true; const mode = eng.mode;
   try { await loadHands(); } catch (e) { console.warn('Hands failed:', e); handsOn = false; syncHands(); toast('Hand tracking failed to load. Finger taps still work'); }
-  handsLoading = false; if (!handsOn) stopHands();
+  handsLoading = false;
+  if (!handsOn) stopHands();
+  else if (eng.mode !== mode){ stopHands(); startHands(); }      // the engine button was pressed while loading
 }
 function stopHands(){                                  // frees the worker and its memory completely
   if (worker) worker.terminate(); else if (hl) hl.close();
-  worker = hl = res = null; busy = false; glide = []; vel = {};
+  if (trialW) trialW.terminate();
+  worker = hl = res = trialW = null; trial = 0; benchOn = busy = false; engine = ''; syncEngine(); glide = []; vel = {};
 }
 function setHands(on){
   handsOn = on; try { localStorage.setItem('skv-hands', on ? '1' : '0'); } catch {}
@@ -920,9 +982,12 @@ function setHands(on){
 let nextT = 0, seenT = 0;
 const small = document.createElement('canvas'), smallX = small.getContext('2d', {alpha: false});
 /* whole-hand speed, used to guess where the hand is now instead of where it was when the photo was taken */
-let vel = {}, resT = 0;
+let vel = {}, resT = 0, handHits = 0;
 const sideOf = (r, i) => { const h = (r.handednesses || r.handedness || [])[i]; return h && h[0] ? h[0].categoryName : '?'; };
 function gotHands(r, t){
+  if (r.landmarks.length && ++handHits >= 10 && !trial && !eng.pick && eng.mode === 'auto' && worker){
+    handHits = 0; shot = smallX.getImageData(0, 0, small.width, small.height); race();
+  }
   frames++; if (r.landmarks.length) seenT = performance.now();
   const v = {}, dt = t - resT;
   r.landmarks.forEach((lm, i) => {
@@ -941,11 +1006,22 @@ function moved(){
   if (eyeOld) for (let i = 1; i < d.length; i += 4) if (Math.abs(d[i] - eyeOld[i]) > 14) n++;
   eyeOld = d; return n > 6;
 }
+let darkT = 0;
+function lightTip(now){                                 // tracking is poor in the dark, so say it (at most every 2 minutes)
+  if (now - darkT < 0) return; darkT = now + 5000;
+  eyeX.drawImage(cam, 0, 0, 16, 12); const d = eyeX.getImageData(0, 0, 16, 12).data; let sum = 0;
+  for (let i = 1; i < d.length; i += 4) sum += d[i];
+  if (sum / 192 < 38){ darkT = now + 120000; toast('It is dark here. More light makes hand tracking better'); }
+}
 function track(now){
-  if (!handsOn || !hl || busy || now < nextT || cam.readyState < 2 || cam.currentTime === lastT) return;
+  if (busy && worker && !benchOn && now - busyT > 5000){   // the engine froze: restart it on the CPU
+    if (engine === 'GPU'){ eng = {mode: 'auto', pick: 'CPU'}; saveEng(); }
+    stopHands(); startHands(); return;
+  }
+  if (benchOn || !handsOn || !hl || busy || now < nextT || cam.readyState < 2 || cam.currentTime === lastT) return;
   lastT = cam.currentTime;
   if (now - seenT > 2000){                             // no hand for a while: sleep, wake on movement
-    nextT = now + 120;
+    nextT = now + 120; lightTip(now);
     if (!moved() && now - lookT < 500) return;
   } else nextT = now + QUALITY[ql].gap;
   lookT = now;
@@ -953,7 +1029,7 @@ function track(now){
   if (small.width !== w || small.height !== h){ small.width = w; small.height = h; }
   smallX.drawImage(cam, 0, 0, w, h);
   if (worker){
-    busy = true;
+    busy = true; busyT = now;
     createImageBitmap(small).then(bmp => worker.postMessage({bmp, t: now}, [bmp])).catch(() => { busy = false; });
     return;
   }
@@ -995,7 +1071,7 @@ function focusToggle(o){
 }
 function pinchStart(size){
   pinching = true;
-  const t = hoverEl || pick(cur.x, cur.y);        // sticky: use what you were aiming at before fingers closed
+  const t = (hoverEl && hoverEl.isConnected ? hoverEl : null) || pick(cur.x, cur.y);        // sticky: use what you were aiming at before fingers closed
   if (t){ run(t); return; }
   if (mode === 'draw'){
     const p = panelAt(cur.x, cur.y), loc = p && onPanel(p, cur.x, cur.y);
@@ -1031,7 +1107,7 @@ function drawHand(P, size){
     hx.fillStyle = '#001018'; hx.font = '700 15px -apple-system,system-ui,sans-serif'; hx.textAlign = 'center'; hx.textBaseline = 'middle'; hx.fillText(P.side, x, y + 1);
   }
 }
-let handsClear = false;
+let handsClear = false, hitT = 0, overP = null;
 function handle(dt){
   if (!handsClear) hx.clearRect(0, 0, W, H);
   const hd = (res && (res.handednesses || res.handedness)) || [];
@@ -1042,6 +1118,7 @@ function handle(dt){
   }), dt);
   hands.sort((a, b) => (b.side === handCfg.pointer) - (a.side === handCfg.pointer));
   sides = hands.map(h => h.side).sort().join('+');
+  if (!hands.length) overP = null;
   if (handsClear !== !hands.length){ handsClear = !hands.length; hc.hidden = handsClear; }
   if (!hands.length){
     if (pinching) pinchEnd(); cur.on = false; palmT = 0; palmLock = false; dwellT = 0; setHover(null); sides = '';
@@ -1076,8 +1153,10 @@ function handle(dt){
     else drag.span0 = 0;
     dragTo(cur.x, cur.y);
   }
-  if (!pinching) setHover(pick(cur.x, cur.y));
-  const over = !pinching && mode === 'ui' && !hoverEl && panelAt(cur.x, cur.y);
+  const look = performance.now() - hitT > 50;          // 20 checks a second are enough to find what you point at
+  if (look){ hitT = performance.now(); if (!pinching) setHover(pick(cur.x, cur.y)); }
+  if (look || pinching || hoverEl) overP = !pinching && mode === 'ui' && !hoverEl && panelAt(cur.x, cur.y);
+  const over = overP;
   for (const o of panels) o.element.classList.toggle('aim', o === over || (drag && drag.o === o));
 
   // point-and-hold to click
@@ -1167,7 +1246,7 @@ function restoreLayout(){
 let flatO = null, flatSaved = null;
 function flatOn(o){
   if (flatO) flatOff();
-  flatO = o; o.element.hidden = false; hideRing(); toggleMenu(false);
+  flatO = o; o.element.hidden = false; o.visible = true; o.element.style.display = ''; hideRing(); toggleMenu(false);
   const camEl = css.domElement.firstChild.firstChild, el = o.element;
   flatSaved = {camT: camEl.style.transform, camS: camEl.style.transformStyle, elT: el.style.transform};
   camEl.style.transform = 'none'; camEl.style.transformStyle = 'flat';
@@ -1219,16 +1298,35 @@ function snapshot(){
   };
 }
 
+/* screens behind you or outside the view are not drawn at all */
+const camF = new THREE.Vector3(), pDir = new THREE.Vector3();
+function cullPanels(){
+  camF.set(0, 0, -1).applyQuaternion(camera.quaternion);
+  const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), view = Math.atan(Math.hypot(t, t * camera.aspect));
+  for (const o of panels){
+    const d = o.position.length(); if (!d) continue;
+    const half = Math.atan(640 / d);                      // generous: no screen is larger than this
+    o.visible = pDir.copy(o.position).divideScalar(d).angleTo(camF) < view + half + .06;
+  }
+}
+
 /* ---------- quality that follows the phone ---------- */
+/* Low Power Mode holds the screen at an even 30 fps. That is a limit, not slowness: if lowering quality
+   did not help while the frames were evenly spaced, put the quality back and leave it alone. */
+let even = 0, uneven = 0, capped = false, dropF = 0;
+function pace(ms){ ms > 29 && ms < 38 ? even++ : uneven++; }
 let slowS = 0, fastS = 0, upAt = -1e9, noUp = false, settle = 3;
 function setQuality(n){
   ql = n; LDPR = Math.min(DPR, QUALITY[n].dpr); document.body.classList.toggle('lite', n < 2);
   resize(); slowS = fastS = 0; settle = 2;
 }
 function adaptQuality(f){
+  const steady30 = even > uneven * 6; even = uneven = 0;
   if (settle > 0){ settle--; return; }                // ignore the seconds right after a change
+  if (dropF){ const was = dropF; dropF = 0; if (steady30 && f < was * 1.15){ capped = true; setQuality(ql + 1); return; } }
+  if (capped){ if (steady30) return; capped = false; }
   if (f < 42){ slowS++; fastS = 0; } else if (f > 55){ fastS++; slowS = 0; } else slowS = fastS = 0;
-  if (slowS >= 3 && ql > 0){ if (performance.now() - upAt < 20000) noUp = true; setQuality(ql - 1); }   // going up did not hold: stay down
+  if (slowS >= 3 && ql > 0){ if (performance.now() - upAt < 20000) noUp = true; setQuality(ql - 1); dropF = steady30 ? f : 0; }   // going up did not hold: stay down
   else if (fastS >= 12 && ql < 2 && !noUp){ upAt = performance.now(); setQuality(ql + 1); }
 }
 document.addEventListener('visibilitychange', () => { settle = 3; });
@@ -1237,6 +1335,7 @@ document.addEventListener('visibilitychange', () => { settle = 3; });
 let prev = performance.now(), draws = 0;
 function loop(now){
   draws++;
+  pace(now - prev);
   const dt = Math.min(.1, (now - prev) / 1000); prev = now;
   updCam(); track(now);
   const tips = handle(dt);
@@ -1247,7 +1346,7 @@ function loop(now){
   const noObj = !objects.length && !balloons.length;
   if (noObj !== glEmpty){ glEmpty = noObj; $('#gl').hidden = noObj; }
   if (!noObj) needGL().render(glScene, camera);
-  if (!flatO) css.render(scene, camera);
+  if (!flatO){ cullPanels(); css.render(scene, camera); }
   if (now - fpsT > 1000){
     const sec = (now - fpsT) / 1000, dfps = Math.round(draws / sec); draws = 0;
     fps = Math.round(frames / sec); frames = 0; fpsT = now;
