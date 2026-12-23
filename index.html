@@ -116,7 +116,7 @@ button.sel{border-color:var(--acc);color:var(--acc)}
 <canvas id="hands"></canvas>
 
 <div id="hud">
-  <div id="chip"><i id="dot"></i><span id="chipT">Starting…</span></div>
+  <div id="chip" translate="no"><i id="dot"></i><span id="chipT">Starting…</span></div>
   <div class="tbar" id="drawBar" hidden>
     <button class="sw sel" data-act="col" data-c="#5ee0ff" style="background:#5ee0ff"></button>
     <button class="sw" data-act="col" data-c="#ff4f9a" style="background:#ff4f9a"></button>
@@ -883,8 +883,8 @@ function workerMain(){
         }
         ms.sort((a, b) => a - b); postMessage({bench: ms[3], found});
       } else {
-        let r = null; try { r = hl.detectForVideo(m.bmp, step(m.t)); } finally { m.bmp.close(); }
-        postMessage({t: m.t, res: {landmarks: r.landmarks, handednesses: r.handednesses || r.handedness}});
+        const t0 = performance.now(); let r = null; try { r = hl.detectForVideo(m.bmp, step(m.t)); } finally { m.bmp.close(); }
+        postMessage({t: m.t, ms: performance.now() - t0, res: {landmarks: r.landmarks, handednesses: r.handednesses || r.handedness}});
       }
     } catch (e) { postMessage({err: String(e)}); }
   };
@@ -908,9 +908,12 @@ async function makeWorker(d, wait){
   try { await ask(w, {init: 1, base: MP, opts: handOpts(d)}, wait); return w; }
   catch (e) { w.terminate(); throw e; } finally { URL.revokeObjectURL(url); }
 }
+let handMs = 0;                                          // how long one look at the camera takes
+const note = ms => { handMs = handMs ? handMs + (ms - handMs) * .2 : ms; };
 function useWorker(w, d){
+  handMs = 0;
   if (worker && worker !== w) worker.terminate();
-  w.onmessage = ({data}) => { busy = false; if (data.res && handsOn) gotHands(data.res, data.t); };
+  w.onmessage = ({data}) => { busy = false; if (data.res && handsOn){ note(data.ms); gotHands(data.res, data.t); } };
   w.onerror = () => { busy = false; };
   worker = hl = w; engine = d; busy = false; syncEngine();
 }
@@ -1043,7 +1046,7 @@ function track(now){
   }
   const t0 = performance.now();
   try { gotHands(hl.detectForVideo(small, now), now); } catch {}
-  const t1 = performance.now(); nextT = Math.max(nextT, t1 + (t1 - t0));   // leave at least half the time for drawing
+  const t1 = performance.now(); note(t1 - t0); nextT = Math.max(nextT, t1 + (t1 - t0));   // leave at least half the time for drawing
 }
 /* glide between tracking results so hands move at screen speed */
 let glide = [];
@@ -1347,6 +1350,7 @@ function adaptQuality(f){
 document.addEventListener('visibilitychange', () => { settle = 3; });
 
 /* ---------- main loop ---------- */
+const VER = 'v7';                                        // shown in the status chip; raise it with every release
 let prev = performance.now(), draws = 0;
 function loop(now){
   draws++;
@@ -1367,7 +1371,7 @@ function loop(now){
     fps = Math.round(frames / sec); frames = 0; fpsT = now;
     adaptQuality(dfps);
     $('#dot').classList.toggle('ok', tips.length > 0);
-    $('#chipT').textContent = (!camOn ? 'No camera' : !handsOn ? 'Touch mode' : !hl ? 'Loading hands…' : (sides ? 'Hands: ' + sides : 'Show your hand') + ` · ${engine} ${fps}`) + ` · screen ${dfps} · Q${ql + 1}` + (motionOK && ori ? ' · Motion on' : ' · Motion off');
+    $('#chipT').textContent = (!camOn ? 'No camera' : !handsOn ? 'Touch mode' : !hl ? 'Loading hands…' : (sides ? `Hands: ${sides} · ${engine} ${fps}/s` : `Show your hand · ${engine} asleep`) + ` · ${Math.round(handMs)}ms`) + ` · screen ${dfps} · Q${ql + 1} · ${VER}` + (motionOK && ori ? ' · Motion on' : ' · Motion off');
   }
   requestAnimationFrame(loop);
 }
