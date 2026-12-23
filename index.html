@@ -131,7 +131,7 @@ button.sel{border-color:var(--acc);color:var(--acc)}
   <div id="toast"></div>
   <div id="ring" hidden></div>
   <div id="menu" hidden>
-    <div class="row"><button data-act="handsT" id="bHands">Hand tracking: On</button><button data-act="engineT" id="bEng">Engine: Auto</button></div>
+    <div class="row"><button data-act="handsT" id="bHands">Hand tracking: On</button><button data-act="engineT" id="bEng">Engine: Auto</button><button data-act="precT" id="bPrec">Fingers: Fast</button><button data-act="modeT" id="bMode">Mode: Auto</button></div>
     <h3>Play</h3>
     <div class="row"><button data-act="draw">Air draw</button><button data-act="game">Pop game</button><button data-act="obj">Add 3D object</button><button data-act="stHere">Stocks</button></div>
     <h3>World</h3>
@@ -190,7 +190,7 @@ const scene = new THREE.Scene(), glScene = new THREE.Scene();
 const css = new CSS3DRenderer(); $('#world').appendChild(css.domElement);
 let gl = null;                       // the WebGL engine starts only when the first 3D object or balloon appears
 function needGL(){
-  if (!gl){ gl = new THREE.WebGLRenderer({canvas: $('#gl'), alpha: true, antialias: true}); gl.setClearColor(0x000000, 0); gl.setPixelRatio(LDPR); gl.setSize(W, H, false); }
+  if (!gl){ gl = new THREE.WebGLRenderer({canvas: $('#gl'), alpha: true, antialias: ql === 2}); gl.setClearColor(0x000000, 0); gl.setPixelRatio(LDPR); gl.setSize(W, H, false); }
   return gl;
 }
 glScene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.6));
@@ -523,35 +523,38 @@ function setWorld(m){
 
 /* ---------- 3D objects ---------- */
 const objects = [];
-const std = (color, o = {}) => new THREE.MeshStandardMaterial({color, roughness: .35, metalness: .2, ...o});
+/* simple shiny paint instead of physically based material, and shapes are built once and shared */
+const std = (color, {roughness = .35, metalness, ...o} = {}) => new THREE.MeshPhongMaterial({color, shininess: 90 * (1 - roughness), specular: 0x555555, ...o});
+const shapes = {};
+const geo = (Kind, ...a) => shapes[Kind.name + a] || (shapes[Kind.name + a] = new Kind(...a));
 const MAKERS = [
   ['Planet', () => {
     const g = new THREE.Group();
-    g.add(new THREE.Mesh(new THREE.SphereGeometry(100, 48, 32), std(0x3d7cff, {roughness: .6})));
-    const ring = new THREE.Mesh(new THREE.RingGeometry(140, 205, 72), std(0xffc46b, {side: THREE.DoubleSide, transparent: true, opacity: .75}));
+    g.add(new THREE.Mesh(geo(THREE.SphereGeometry, 100, 28, 18), std(0x3d7cff, {roughness: .6})));
+    const ring = new THREE.Mesh(geo(THREE.RingGeometry, 140, 205, 48), std(0xffc46b, {side: THREE.DoubleSide, transparent: true, opacity: .75}));
     ring.rotation.x = -1.2; g.add(ring);
-    const moon = new THREE.Mesh(new THREE.SphereGeometry(22, 24, 16), std(0xdddddd));
+    const moon = new THREE.Mesh(geo(THREE.SphereGeometry, 22, 14, 10), std(0xdddddd));
     moon.userData.orbit = 260; g.add(moon); g.userData.moon = moon; return g;
   }],
   ['Rocket', () => {
     const g = new THREE.Group(), red = std(0xff3b4e);
-    g.add(new THREE.Mesh(new THREE.CylinderGeometry(42, 42, 190, 32), std(0xf2f4f8, {metalness: .4})));
-    const nose = new THREE.Mesh(new THREE.ConeGeometry(42, 95, 32), red); nose.position.y = 142; g.add(nose);
-    const win = new THREE.Mesh(new THREE.SphereGeometry(17, 20, 14), std(0x5ee0ff, {metalness: .6, roughness: .1}));
+    g.add(new THREE.Mesh(geo(THREE.CylinderGeometry, 42, 42, 190, 20), std(0xf2f4f8, {metalness: .4})));
+    const nose = new THREE.Mesh(geo(THREE.ConeGeometry, 42, 95, 20), red); nose.position.y = 142; g.add(nose);
+    const win = new THREE.Mesh(geo(THREE.SphereGeometry, 17, 14, 10), std(0x5ee0ff, {metalness: .6, roughness: .1}));
     win.position.set(0, 40, 36); g.add(win);
     for (let i = 0; i < 3; i++){
-      const fin = new THREE.Mesh(new THREE.BoxGeometry(6, 70, 55), red);
+      const fin = new THREE.Mesh(geo(THREE.BoxGeometry, 6, 70, 55), red);
       const a = i * Math.PI * 2 / 3; fin.position.set(Math.sin(a) * 52, -80, Math.cos(a) * 52); fin.rotation.y = a; g.add(fin);
     }
-    const flame = new THREE.Mesh(new THREE.ConeGeometry(30, 80, 24), new THREE.MeshBasicMaterial({color: 0xffa531}));
+    const flame = new THREE.Mesh(geo(THREE.ConeGeometry, 30, 80, 14), new THREE.MeshBasicMaterial({color: 0xffa531}));
     flame.position.y = -135; flame.rotation.x = Math.PI; g.add(flame); g.userData.flame = flame; return g;
   }],
-  ['Knot', () => new THREE.Group().add(new THREE.Mesh(new THREE.TorusKnotGeometry(85, 26, 180, 24), std(0xff4fd8, {metalness: .7, roughness: .2})))],
-  ['Crystal', () => new THREE.Group().add(new THREE.Mesh(new THREE.IcosahedronGeometry(115, 0), std(0x5ee0ff, {flatShading: true, metalness: .3, roughness: .1, transparent: true, opacity: .9})))],
+  ['Knot', () => new THREE.Group().add(new THREE.Mesh(geo(THREE.TorusKnotGeometry, 85, 26, 100, 12), std(0xff4fd8, {metalness: .7, roughness: .2})))],
+  ['Crystal', () => new THREE.Group().add(new THREE.Mesh(geo(THREE.IcosahedronGeometry, 115, 0), std(0x5ee0ff, {flatShading: true, metalness: .3, roughness: .1, transparent: true, opacity: .9})))],
   ['Donut', () => {
     const g = new THREE.Group();
-    g.add(new THREE.Mesh(new THREE.TorusGeometry(90, 45, 32, 64), std(0xc98a4b, {roughness: .8})));
-    const icing = new THREE.Mesh(new THREE.TorusGeometry(90, 47, 32, 64, Math.PI * 2), std(0xff7eb8, {roughness: .4}));
+    g.add(new THREE.Mesh(geo(THREE.TorusGeometry, 90, 45, 14, 36), std(0xc98a4b, {roughness: .8})));
+    const icing = new THREE.Mesh(geo(THREE.TorusGeometry, 90, 47, 14, 36), std(0xff7eb8, {roughness: .4}));
     icing.scale.z = .55; icing.position.z = 14; g.add(icing); return g;
   }]
 ];
@@ -607,11 +610,12 @@ function startGame(){
   game = {t: 60, score: 0, spawn: 0, f: flatFwd()};
   toast('Touch balloons with your fingertip!');
 }
+const stringGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, -78, 0), new THREE.Vector3(8, -150, 0), new THREE.Vector3(-4, -220, 0)]), stringMat = new THREE.LineBasicMaterial({color: 0xffffff});
 function spawnBalloon(){
   const g = new THREE.Group(), col = new THREE.Color().setHSL(Math.random(), .85, .58);
-  const b = new THREE.Mesh(new THREE.SphereGeometry(60, 28, 20), std(col, {roughness: .25, metalness: .1})); b.scale.y = 1.15; g.add(b);
-  const knot = new THREE.Mesh(new THREE.ConeGeometry(9, 14, 10), std(col)); knot.position.y = -72; knot.rotation.x = Math.PI; g.add(knot);
-  g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(0, -78, 0), new THREE.Vector3(8, -150, 0), new THREE.Vector3(-4, -220, 0)]), new THREE.LineBasicMaterial({color: 0xffffff})));
+  const b = new THREE.Mesh(geo(THREE.SphereGeometry, 60, 18, 12), std(col, {roughness: .25, metalness: .1})); b.scale.y = 1.15; g.add(b);
+  const knot = new THREE.Mesh(geo(THREE.ConeGeometry, 9, 14, 8), std(col)); knot.position.y = -72; knot.rotation.x = Math.PI; g.add(knot);
+  g.add(new THREE.Line(stringGeo, stringMat));
   const dir = game.f.clone().applyAxisAngle(UP, (Math.random() - .5) * 2.2); dir.y += Math.random() * .3 - .3; dir.normalize();
   g.position.copy(dir).multiplyScalar(900 + Math.random() * 500);
   g.userData = {vy: 45 + Math.random() * 50, life: 0, col: '#' + col.getHexString(), ph: Math.random() * 6};
@@ -756,6 +760,15 @@ const acts = {
     if (handsOn){ stopHands(); startHands(); }
     toast(next === 'auto' ? 'Auto: show your hand and the faster engine is chosen' : 'Hand tracking on the ' + next);
   },
+  precT: () => {
+    precise = !precise; store('skv-precise', precise ? '1' : null); model = null; eng.pick = ''; saveEng(); syncPrec();
+    if (handsOn){ stopHands(); startHands(); }
+    toast(precise ? 'Precise fingers: slower' : 'Fast fingers: lightest');
+  },
+  modeT: () => {
+    perf = {auto: 'light', light: 'balanced', balanced: 'pretty', pretty: 'auto'}[perf]; store('skv-perf', perf); applyPerf();
+    toast({auto: 'Auto: quality follows your phone', light: 'Light: fastest', balanced: 'Balanced', pretty: 'Beautiful: sharpest picture'}[perf]);
+  },
   twoH: () => {
     twoHands = !twoHands; try { localStorage.setItem('skv-two', twoHands ? '1' : ''); } catch {}
     syncTwo(); const n = twoHands ? 2 : 1;
@@ -852,13 +865,20 @@ const MP = 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14';
 const MODEL = 'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task';
 /* one hand is much cheaper: with two, the slow "find a hand" step reruns on every frame while only one is visible */
 let twoHands = false; try { twoHands = localStorage.getItem('skv-two') === '1'; } catch {}
-let model = null;
-/* keep the 8 MB hand model on the phone, so the next visit does not download it again */
+let model = null, precise = false; try { precise = localStorage.getItem('skv-precise') === '1'; } catch {}
+/* hand_lite.task: Google's palm finder + the lite finger model (see NOTICE). About 40% faster, slightly less exact.
+   Either model is kept on the phone, so the next visit does not download it again. */
 async function getModel(){
   if (model) return;
-  let c = null, hit = null; try { c = await caches.open('skv-model-1'); hit = await c.match(MODEL); } catch {}
-  if (!hit){ hit = await fetch(MODEL); if (!hit.ok) throw new Error('model ' + hit.status); if (c) try { await c.put(MODEL, hit.clone()); } catch {} }
-  model = new Uint8Array(await hit.arrayBuffer());
+  const full = [MODEL, MODEL], lite = ['hand_lite.task', 'https://skvision.local/hand_lite-1'];
+  let c = null; try { c = await caches.open('skv-model-2'); caches.delete('skv-model-1'); } catch {}
+  for (const [url, key] of precise ? [full] : [lite, full]){
+    try {
+      let hit = c && await c.match(key).catch(() => null);
+      if (!hit){ hit = await fetch(url); if (!hit.ok) throw new Error('model ' + hit.status); if (c) try { await c.put(key, hit.clone()); } catch {} }
+      model = new Uint8Array(await hit.arrayBuffer()); return;
+    } catch (e) { if (url === MODEL) throw e; console.warn('Lite model unavailable, using the full one:', e); }
+  }
 }
 const handOpts = d => ({baseOptions: {modelAssetBuffer: model, delegate: d}, runningMode: 'VIDEO', numHands: twoHands ? 2 : 1, minHandDetectionConfidence: .5, minTrackingConfidence: .5});
 let worker = null, busy = false, busyT = 0, engine = '';
@@ -921,7 +941,7 @@ function useWorker(w, d){
 /* ---------- CPU or GPU? ----------
    Which one is faster differs from phone to phone. Start on the CPU (ready soonest), and once a hand has been
    seen, time both on a picture of it. The winner is remembered. */
-const EKEY = 'skv-engine-1', ETRY = 'skv-gpu-try';
+const EKEY = 'skv-engine-2', ETRY = 'skv-gpu-try';
 const store = (k, v) => { try { v === null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch {} };
 const load = k => { try { return localStorage.getItem(k); } catch { return null; } };
 let eng = {mode: 'auto', pick: ''}; try { eng = {...eng, ...JSON.parse(load(EKEY) || '{}')}; } catch {}
@@ -968,14 +988,16 @@ async function loadHands(){
   syncEngine();
 }
 let handsOn = true, handsLoading = false; try { handsOn = localStorage.getItem('skv-hands') !== '0'; } catch {}
+const syncTwo = () => { $('#bTwo').textContent = 'Two hands: ' + (twoHands ? 'On' : 'Off'); }; syncTwo();
+const syncPrec = () => { $('#bPrec').textContent = 'Fingers: ' + (precise ? 'Precise' : 'Fast'); }; syncPrec();
 const syncHands = () => { $('#bHands').textContent = 'Hand tracking: ' + (handsOn ? 'On' : 'Off'); q(ps, '.gmB').textContent = handsOn ? '⚡ Game mode' : '⚡ Game mode: ON'; }; syncHands();
 async function startHands(){
   if (hl || handsLoading || !handsOn || !camOn) return;
-  handsLoading = true; const mode = eng.mode;
+  handsLoading = true; const setup = eng.mode + precise;
   try { await loadHands(); } catch (e) { console.warn('Hands failed:', e); handsOn = false; syncHands(); toast('Hand tracking failed to load. Finger taps still work'); }
   handsLoading = false;
   if (!handsOn) stopHands();
-  else if (eng.mode !== mode){ stopHands(); startHands(); }      // the engine button was pressed while loading
+  else if (eng.mode + precise !== setup){ stopHands(); startHands(); }      // settings changed while loading
 }
 function stopHands(){                                  // frees the worker and its memory completely
   if (worker) worker.terminate(); else if (hl) hl.close();
@@ -989,7 +1011,7 @@ function setHands(on){
 let nextT = 0, seenT = 0;
 const small = document.createElement('canvas'), smallX = small.getContext('2d', {alpha: false});
 /* whole-hand speed, used to guess where the hand is now instead of where it was when the photo was taken */
-let vel = {}, resT = 0, handHits = 0;
+let moveT = 0, restX = 0, restY = 0, cool = false, vel = {}, resT = 0, handHits = 0;
 const sideOf = (r, i) => { const h = (r.handednesses || r.handedness || [])[i]; return h && h[0] ? h[0].categoryName : '?'; };
 const span = lm => { let a = 1, b = 1, c = 0, d = 0; for (const p of lm){ a = Math.min(a, p.x); c = Math.max(c, p.x); b = Math.min(b, p.y); d = Math.max(d, p.y); } return Math.max(c - a, d - b); };
 function gotHands(r, t){
@@ -1003,6 +1025,7 @@ function gotHands(r, t){
   const v = {}, dt = t - resT;
   r.landmarks.forEach((lm, i) => {
     const k = sideOf(r, i), old = vel[k], p = lm[9], sz = Math.hypot(lm[0].x - p.x, lm[0].y - p.y); v[k] = {x: p.x, y: p.y, vx: 0, vy: 0};
+    if (Math.hypot(p.x - restX, p.y - restY) > sz * .05){ restX = p.x; restY = p.y; moveT = performance.now(); }   // adds up slow moves too
     if (!old || dt <= 0 || dt > 250) return;
     const dx = p.x - old.x, dy = p.y - old.y, d = Math.hypot(dx, dy);
     if (d > sz * .06 && d < sz * 1.5){ v[k].vx = dx / dt; v[k].vy = dy / dt; }    // still hand: no guessing, no shaking
@@ -1034,7 +1057,7 @@ function track(now){
   if (now - seenT > 2000){                             // no hand for a while: sleep, wake on movement
     nextT = now + 120; lightTip(now);
     if (!moved() && now - lookT < 500) return;
-  } else nextT = now + QUALITY[ql].gap;
+  } else nextT = now + Math.max(cool ? 90 : 0, now - moveT > 800 && !pinching && dwellT <= 0 ? 75 : QUALITY[ql].gap);   // resting hand: look less often
   lookT = now;
   const k = 384 / Math.max(cam.videoWidth, cam.videoHeight), w = Math.round(cam.videoWidth * k), h = Math.round(cam.videoHeight * k);
   if (small.width !== w || small.height !== h){ small.width = w; small.height = h; }
@@ -1072,8 +1095,12 @@ let pinching = false, hoverEl = null, pend = null;
 let palmT = 0, palmPos = null, palmLock = false, fistT = 0;
 let dwellEl = null, dwellT = 0, dwellDone = null;
 const dwellNeed = () => hoverEl && hoverEl.classList.contains('key') ? .38 : hoverEl && hoverEl.classList.contains('app') ? .4 : .55;
+/* magnet: a near miss still finds the button next to your fingertip (but never steals the grab bar) */
+const NEAR = [[0, -24], [24, 0], [0, 24], [-24, 0]];
 function pick(x, y){
-  const el = document.elementFromPoint(x, y), b = el ? el.closest('[data-act]') : null;
+  const el = document.elementFromPoint(x, y); let b = el ? el.closest('[data-act]') : null;
+  if (!b && el && mode === 'ui' && !pinching && el.closest('.panel,#hud,#ring') && !el.closest('.grab,.scr,.wbox,input'))
+    for (const [dx, dy] of NEAR){ const n = document.elementFromPoint(x + dx, y + dy); if (n && (b = n.closest('[data-act]'))) break; }
   if (b && mode !== 'ui' && !b.closest('#hud')) return null;   // drawing/game: screens ignore your hand
   return b;
 }
@@ -1318,6 +1345,13 @@ function snapshot(){
 
 /* screens behind you or outside the view are not drawn at all */
 const camF = new THREE.Vector3(), pDir = new THREE.Vector3();
+let awayT = 0, autoPaused = false;
+function restVideo(){                                  // a muted video you are not looking at pauses; with sound it keeps playing
+  if (!ytOn || vid.element.hidden){ autoPaused = false; awayT = 0; return; }
+  if (vid.visible){ awayT = 0; if (autoPaused){ autoPaused = false; ytCmd('playVideo'); } return; }
+  const now = performance.now(); awayT = awayT || now;
+  if (!autoPaused && muted && ytState === 1 && now - awayT > 5000){ autoPaused = true; ytCmd('pauseVideo'); }
+}
 function cullPanels(){
   camF.set(0, 0, -1).applyQuaternion(camera.quaternion);
   const t = Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)), view = Math.atan(Math.hypot(t, t * camera.aspect));
@@ -1338,19 +1372,35 @@ function setQuality(n){
   ql = n; LDPR = Math.min(DPR, QUALITY[n].dpr); document.body.classList.toggle('lite', n < 2);
   resize(); slowS = fastS = 0; settle = 2;
 }
+/* Auto adapts by itself; the other modes hold one level */
+let perf = load('skv-perf') || 'auto';
+function applyPerf(){
+  $('#bMode').textContent = 'Mode: ' + {auto: 'Auto', light: 'Light', balanced: 'Balanced', pretty: 'Beautiful'}[perf];
+  const n = {light: 0, balanced: 1, pretty: 2}[perf]; if (n !== undefined && n !== ql) setQuality(n);
+  noUp = capped = cool = false; dropF = hotS = 0;
+}
+let hotS = 0, coolUntil = 0;
+function heat(f){                                       // slow for a whole minute at the lowest level: probably hot, so rest the tracking
+  if (cool){ if (performance.now() > coolUntil) cool = false; return; }
+  hotS = ql === 0 && f < 35 ? hotS + 1 : 0;
+  if (hotS > 60){ hotS = 0; cool = true; coolUntil = performance.now() + 180000; toast('Your phone may be hot. Hand tracking slows down for 3 minutes to cool it'); }
+}
 function adaptQuality(f){
+  if (perf !== 'auto'){ even = uneven = 0; heat(f); return; }
   const steady30 = even > uneven * 6; even = uneven = 0;
   if (settle > 0){ settle--; return; }                // ignore the seconds right after a change
   if (dropF){ const was = dropF; dropF = 0; if (steady30 && f < was * 1.15){ capped = true; setQuality(ql + 1); return; } }
   if (capped){ if (steady30) return; capped = false; }
+  heat(f);
   if (f < 42){ slowS++; fastS = 0; } else if (f > 55){ fastS++; slowS = 0; } else slowS = fastS = 0;
   if (slowS >= 3 && ql > 0){ if (performance.now() - upAt < 20000) noUp = true; setQuality(ql - 1); dropF = steady30 ? f : 0; }   // going up did not hold: stay down
   else if (fastS >= 12 && ql < 2 && !noUp){ upAt = performance.now(); setQuality(ql + 1); }
 }
-document.addEventListener('visibilitychange', () => { settle = 3; });
+document.addEventListener('visibilitychange', () => { settle = 3; hotS = 0; });
+applyPerf();
 
 /* ---------- main loop ---------- */
-const VER = 'v7';                                        // shown in the status chip; raise it with every release
+const VER = 'v8';                                        // shown in the status chip; raise it with every release
 let prev = performance.now(), draws = 0;
 function loop(now){
   draws++;
@@ -1369,7 +1419,7 @@ function loop(now){
   if (now - fpsT > 1000){
     const sec = (now - fpsT) / 1000, dfps = Math.round(draws / sec); draws = 0;
     fps = Math.round(frames / sec); frames = 0; fpsT = now;
-    adaptQuality(dfps);
+    adaptQuality(dfps); restVideo();
     $('#dot').classList.toggle('ok', tips.length > 0);
     $('#chipT').textContent = (!camOn ? 'No camera' : !handsOn ? 'Touch mode' : !hl ? 'Loading hands…' : (sides ? `Hands: ${sides} · ${engine} ${fps}/s` : `Show your hand · ${engine} asleep`) + ` · ${Math.round(handMs)}ms`) + ` · screen ${dfps} · Q${ql + 1} · ${VER}` + (motionOK && ori ? ' · Motion on' : ' · Motion off');
   }
@@ -1387,6 +1437,12 @@ async function openCam(){
   const v = await navigator.mediaDevices.getUserMedia({audio: false, video: {facingMode: {ideal: 'environment'}, width: {ideal: 640}, height: {ideal: 480}, frameRate: {ideal: 30, max: 30}}});
   cam.srcObject = v; await cam.play(); camOn = true;
 }
+let camTimer = 0, camAsleep = false;
+document.addEventListener('visibilitychange', async () => {
+  clearTimeout(camTimer);
+  if (document.hidden){ if (camOn) camTimer = setTimeout(() => { if (cam.srcObject) cam.srcObject.getTracks().forEach(t => t.stop()); camAsleep = true; }, 10000); }
+  else if (camAsleep){ camAsleep = false; try { await openCam(); } catch { toast('Tap Menu → My room to turn the camera back on'); camOn = false; } }
+});
 async function askMotion(){
   try {
     if (window.DeviceOrientationEvent && typeof DeviceOrientationEvent.requestPermission === 'function')

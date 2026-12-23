@@ -1,0 +1,8 @@
+hand_lite.task is a modified bundle of Google MediaPipe models, licensed under
+the Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0):
+
+- hand_detector.tflite, unmodified, from the MediaPipe Hand Landmarker (full) task
+- hand_landmark_lite.tflite from the npm package @mediapipe/hands 0.4.1675469240,
+  modified only by adding the TFLITE_METADATA buffer of the full landmark model
+
+Copyright The MediaPipe Authors.
